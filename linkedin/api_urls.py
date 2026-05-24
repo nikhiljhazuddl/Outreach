@@ -17,6 +17,14 @@ from linkedin.api_views import (
     TaskViewSet,
     UserViewSet,
 )
+from salesforce_sync.api_views import (
+    OwnershipMappingViewSet,
+    SalesforceConfigView,
+    SalesforceOAuthAuthorizeView,
+    SalesforceOAuthCallbackView,
+    SalesforceSyncTriggerView,
+    SyncLogListView,
+)
 
 router = DefaultRouter()
 router.register("users", UserViewSet, basename="user")
@@ -27,10 +35,16 @@ router.register("linkedin-profiles", LinkedInProfileViewSet, basename="linkedinp
 router.register("leads", LeadViewSet, basename="lead")
 router.register("deals", DealViewSet, basename="deal")
 router.register("tasks", TaskViewSet, basename="task")
+router.register("salesforce/mappings", OwnershipMappingViewSet, basename="sf-mapping")
 
 urlpatterns = [
     path("auth/token/", TokenObtainPairView.as_view(), name="token_obtain_pair"),
     path("auth/token/refresh/", TokenRefreshView.as_view(), name="token_refresh"),
     path("dashboard/", DashboardView.as_view(), name="dashboard"),
+    path("salesforce/config/", SalesforceConfigView.as_view(), name="sf-config"),
+    path("salesforce/oauth/authorize/", SalesforceOAuthAuthorizeView.as_view(), name="sf-oauth-authorize"),
+    path("salesforce/oauth/callback/", SalesforceOAuthCallbackView.as_view(), name="sf-oauth-callback"),
+    path("salesforce/sync/", SalesforceSyncTriggerView.as_view(), name="sf-sync"),
+    path("salesforce/sync-logs/", SyncLogListView.as_view(), name="sf-sync-logs"),
     path("", include(router.urls)),
 ]

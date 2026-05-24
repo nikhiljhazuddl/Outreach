@@ -47,6 +47,7 @@ INSTALLED_APPS = [
     "crm.apps.CrmConfig",
     "chat.apps.ChatConfig",
     "linkedin",
+    "salesforce_sync.apps.SalesforceSyncConfig",
 ]
 
 MIDDLEWARE = [
