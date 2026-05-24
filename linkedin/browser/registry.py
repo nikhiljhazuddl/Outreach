@@ -22,7 +22,7 @@ def get_first_active_profile():
     """Return the first active LinkedInProfile, or None."""
     from linkedin.models import LinkedInProfile
 
-    return LinkedInProfile.objects.filter(active=True).select_related("user").first()
+    return LinkedInProfile.objects.filter(is_active=True).select_related("user").first()
 
 
 def resolve_profile(username: str | None = None):

@@ -47,6 +47,7 @@ class TestReconcile:
             status=Task.Status.RUNNING,
             scheduled_at=timezone.now(),
             payload={"campaign_id": fake_session.campaign.pk},
+            linkedin_profile=fake_session.linkedin_profile,
         )
         reconcile(fake_session)
         assert Task.objects.filter(status=Task.Status.RUNNING).count() == 0

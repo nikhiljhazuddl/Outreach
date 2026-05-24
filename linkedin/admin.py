@@ -3,7 +3,24 @@ from django.contrib import admin
 
 from chat.models import ChatMessage
 
-from linkedin.models import ActionLog, Campaign, LinkedInProfile, SearchKeyword, SiteConfig, Task
+from linkedin.models import (
+    ActionLog, Campaign, LinkedInProfile, Membership, Organization,
+    SearchKeyword, SiteConfig, Task,
+)
+
+
+@admin.register(Organization)
+class OrganizationAdmin(admin.ModelAdmin):
+    list_display = ("name", "slug", "created_at")
+    prepopulated_fields = {"slug": ("name",)}
+    search_fields = ("name", "slug")
+
+
+@admin.register(Membership)
+class MembershipAdmin(admin.ModelAdmin):
+    list_display = ("user", "organization", "role", "created_at")
+    list_filter = ("role", "organization")
+    raw_id_fields = ("user",)
 
 
 @admin.register(SiteConfig)
@@ -19,14 +36,16 @@ class SiteConfigAdmin(admin.ModelAdmin):
 
 @admin.register(Campaign)
 class CampaignAdmin(admin.ModelAdmin):
-    list_display = ("name", "booking_link", "is_freemium", "action_fraction")
+    list_display = ("name", "organization", "owner", "booking_link", "is_freemium", "action_fraction")
+    list_filter = ("organization", "is_freemium")
     filter_horizontal = ("users",)
+    raw_id_fields = ("owner",)
 
 
 @admin.register(LinkedInProfile)
 class LinkedInProfileAdmin(admin.ModelAdmin):
-    list_display = ("user", "linkedin_username", "active", "legal_accepted")
-    list_filter = ("active",)
+    list_display = ("user", "linkedin_username", "is_active", "daemon_status", "legal_accepted")
+    list_filter = ("is_active", "daemon_status")
     raw_id_fields = ("user", "self_lead")
 
 
@@ -48,10 +67,11 @@ class ActionLogAdmin(admin.ModelAdmin):
 
 @admin.register(Task)
 class TaskAdmin(admin.ModelAdmin):
-    list_display = ("task_type", "status", "scheduled_at", "payload", "created_at")
-    list_filter = ("task_type", "status")
+    list_display = ("task_type", "status", "linkedin_profile", "scheduled_at", "created_at")
+    list_filter = ("task_type", "status", "linkedin_profile")
+    raw_id_fields = ("linkedin_profile",)
     readonly_fields = (
-        "task_type", "status", "scheduled_at", "payload",
+        "task_type", "status", "scheduled_at", "payload", "linkedin_profile",
         "created_at", "started_at", "completed_at",
     )
     date_hierarchy = "scheduled_at"

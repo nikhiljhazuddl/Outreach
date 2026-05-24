@@ -72,9 +72,38 @@ GPR (sklearn, ConstantKernel * RBF) inside Pipeline(StandardScaler, GPR) with BA
 
 Three apps in `INSTALLED_APPS`:
 
-- **`linkedin`** — Main app: Campaign (with users M2M), LinkedInProfile, SearchKeyword, ActionLog, Task models. All automation logic.
+- **`linkedin`** — Main app: Organization, Membership, Campaign, LinkedInProfile, SearchKeyword, ActionLog, Task models. All automation logic + multi-tenant API layer.
 - **`crm`** — Lead (with embedding) and Deal models (in `crm/models/lead.py` and `crm/models/deal.py`). Also defines `Outcome` enum.
 - **`chat`** — `ChatMessage` model (GenericForeignKey to any object, content, owner, answer_to threading, topic).
+
+Additional third-party apps registered for the multi-user platform: `rest_framework`, `rest_framework_simplejwt`, `corsheaders`, `django_filters`, `django_celery_beat`.
+
+## Multi-Tenancy (Phase 1)
+
+The platform is multi-tenant: every operator runs as a fully independent outbound identity. Per-user isolation is enforced at two layers — queryset scoping in every DRF ViewSet AND object-level permission classes.
+
+- **`Organization`** — top-level tenant. Owns campaigns, LinkedIn profiles, leads. Per-org LLM overrides (provider/key/model/base) fall back to `SiteConfig` when empty.
+- **`Membership`** — `User × Organization` join with `Role` (admin/manager/operator/viewer). Unique on `(user, organization)`. An operator sees only their own data; admins/managers see everything in their org (read-only for managers, full control for admins).
+- **`Campaign.owner`** — first-party operator FK to User; `Campaign.users` M2M is shared access. The owner is who the campaign "runs as".
+- **`Campaign.organization`**, **`LinkedInProfile.organization`**, **`Lead.organization`** — all FK to Organization, nullable for backward compat. Existing single-user installs are mapped to a "Default" org by the `0009_seed_default_organization` data migration (also promotes existing superusers to admin Memberships).
+- **`LinkedInProfile`** — extended with `is_active` (renamed from `active`), `daemon_status` (idle/running/paused/error), `last_heartbeat`. The 1:1 binding to User is preserved — a LinkedIn account is owned by exactly one platform user, and automation always sends from the correct identity.
+- **`Task.linkedin_profile`** — FK so every Task row is bound to a specific LinkedIn account. The scheduler's contextvar `bind_linkedin_profile(profile)` (set by the daemon/worker per cycle) is read by `_insert_task` to stamp the FK; the dedup filter is also profile-scoped so two users with the same `(task_type, payload)` don't collide.
+
+## HTTP API (Phase 1)
+
+DRF + JWT API mounted at `/api/`. Routed by `linkedin/api_urls.py`; viewsets in `linkedin/api_views/`; serializers in `linkedin/serializers/`; permission classes + scoping helpers in `linkedin/permissions.py` and `linkedin/api_views/_scoping.py`.
+
+- **Auth**: `POST /api/auth/token/` (obtain pair), `POST /api/auth/token/refresh/` — `rest_framework_simplejwt`. SessionAuthentication kept alongside so Django Admin and the browsable API work.
+- **Endpoints**: `users/`, `organizations/`, `memberships/`, `campaigns/`, `linkedin-profiles/` (+ `/{id}/start/`, `/{id}/pause/`), `leads/` (RO), `deals/` (RO), `tasks/` (RO), `dashboard/`.
+- **Per-user scoping**: every ViewSet's `get_queryset` filters by the requesting user via helpers in `_scoping.py` (`visible_campaigns`, `visible_orgs`) and `permissions.py` (`user_orgs`, `is_privileged`). Operators see only their own resources; admins/managers see all resources in their org. Cross-org access is impossible regardless of role.
+- **`DashboardView`** at `/api/dashboard/` — returns per-user metrics: 7-day connect/follow-up counts, pipeline state breakdown, outcome breakdown, daemon status, campaign list. Admins/managers can pass `?user_id=X` to view a teammate's dashboard (same org only).
+- **Permission classes**: `IsOrgMember` (default), `IsOrgAdmin` (admin-only mutations), `IsOwnerOrPrivileged` (owner full access, manager/admin read-only). Object-level checks back up queryset filtering.
+
+## Per-Profile Task Scoping
+
+`linkedin/tasks/scheduler.py` exposes `bind_linkedin_profile(profile)` — a contextvar context manager set by the daemon (and, in Phase 2, the Celery worker) around each task cycle. `_insert_task` reads the contextvar and stamps `linkedin_profile` on every created Task. `reconcile(session)` wraps its work in `bind_linkedin_profile(session.linkedin_profile)` and filters stale-running recovery to the bound profile so two parallel workers don't recover each other's tasks.
+
+`daemon.run_daemon(session)` claims tasks via `Task.objects.filter(linkedin_profile=session.linkedin_profile).claim_next()` — the daemon is single-profile by construction. Phase 2 replaces the `while True` loop with a Celery task that wraps the same handler dispatch.
 
 ## CRM Data Model
 
@@ -133,7 +162,12 @@ Three apps in `INSTALLED_APPS`:
 - **`setup/seeds.py`** — User-provided seed profiles: parse URLs, create Leads + QUALIFIED Deals.
 - **`management/setup_crm.py`** — Idempotent CRM bootstrap (Site creation).
 - **`admin.py`** — Django Admin: SiteConfig, Campaign, LinkedInProfile, SearchKeyword, ActionLog, Task, ChatMessage.
-- **`django_settings.py`** — Django settings (SQLite at `data/db.sqlite3`). Apps: crm, chat, linkedin.
+- **`django_settings.py`** — Django settings. DB via `dj_database_url` — honors `DATABASE_URL` env var (Postgres in Docker / production), falls back to SQLite at `data/db.sqlite3` for local dev. CORS allowed origins from `CORS_ALLOWED_ORIGINS` env var (defaults include `localhost:3000` / `localhost:5173`). REST_FRAMEWORK + SIMPLE_JWT + Celery settings (broker / result backend / DatabaseScheduler) all configured here. Apps: crm, chat, linkedin + rest_framework, rest_framework_simplejwt, corsheaders, django_filters, django_celery_beat.
+- **`wsgi.py`** — gunicorn WSGI entrypoint (`linkedin.wsgi:application`). Used by the API service in Docker.
+- **`api_urls.py`** — DRF URL routing, mounted at `/api/` from `urls.py`. JWT obtain/refresh + `DashboardView` + DefaultRouter for all ViewSets.
+- **`api_views/`** — DRF ViewSets per resource. Every ViewSet's `get_queryset` filters by requesting user via `_scoping.py` helpers. `DashboardView` is a custom APIView (not a ViewSet) for per-user metrics aggregation.
+- **`serializers/`** — DRF model serializers. `LinkedInProfileSerializer.linkedin_password` is write-only so reads never expose credentials.
+- **`permissions.py`** — `IsOrgMember`, `IsOrgAdmin`, `IsOwnerOrPrivileged` permission classes + helpers (`get_user_role`, `user_orgs`, `is_privileged`) used by both permission checks and queryset scoping.
 
 
 ## Configuration

@@ -291,7 +291,10 @@ def run_daemon(session):
             rhythm.reset()
             continue
 
-        task = Task.objects.claim_next()
+        task = (
+            Task.objects.filter(linkedin_profile=session.linkedin_profile)
+            .claim_next()
+        )
         if task is None:
             # Nothing ready — reconcile the queue from CRM state. Any deal
             # stuck without a pending task (e.g. because a prior handler
@@ -299,7 +302,10 @@ def run_daemon(session):
             from linkedin.tasks.scheduler import reconcile
             reconcile(session)
 
-            wait = Task.objects.seconds_to_next()
+            wait = (
+                Task.objects.filter(linkedin_profile=session.linkedin_profile)
+                .seconds_to_next()
+            )
             if wait is None:
                 logger.info("Queue empty after reconcile — sleeping 1h")
                 sleep_with_heartbeat(3600, heartbeat, "queue empty")
@@ -330,7 +336,9 @@ def run_daemon(session):
             continue
 
         try:
-            with failure_diagnostics(session):
+            from linkedin.tasks.scheduler import bind_linkedin_profile
+            with bind_linkedin_profile(session.linkedin_profile), \
+                    failure_diagnostics(session):
                 handler(task, session, qualifiers)
         except AuthenticationError:
             logger.warning("Session expired during %s — re-authenticating", task)

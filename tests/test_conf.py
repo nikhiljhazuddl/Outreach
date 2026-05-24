@@ -18,5 +18,5 @@ class TestGetFirstActiveProfile:
 
     def test_returns_none_when_all_inactive(self, fake_session):
         from linkedin.models import LinkedInProfile
-        LinkedInProfile.objects.all().update(active=False)
+        LinkedInProfile.objects.all().update(is_active=False)
         assert get_first_active_profile() is None

@@ -29,7 +29,7 @@ def import_freemium_campaign(kit_config: dict):
     )
 
     # Add all active LinkedIn users to this campaign
-    for lp in LinkedInProfile.objects.filter(active=True).select_related("user"):
+    for lp in LinkedInProfile.objects.filter(is_active=True).select_related("user"):
         campaign.users.add(lp.user)
 
     logger.info("[Freemium] Campaign imported: %s (action_fraction=%.2f)",

@@ -1,1 +1,5 @@
 -r base.txt
+
+# Production-only Postgres driver. Local dev defaults to SQLite via
+# the DATABASE_URL fallback in django_settings.py.
+psycopg[binary]>=3.2

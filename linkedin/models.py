@@ -56,8 +56,64 @@ class SiteConfig(models.Model):
         return obj
 
 
+class Organization(models.Model):
+    """Multi-tenant workspace. Owns users, LinkedIn profiles, campaigns, leads."""
+
+    name = models.CharField(max_length=255)
+    slug = models.SlugField(unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    # Org-level LLM overrides. Empty → fall back to SiteConfig singleton.
+    llm_provider = models.CharField(max_length=32, blank=True, default="")
+    llm_api_key = models.CharField(max_length=500, blank=True, default="")
+    ai_model = models.CharField(max_length=200, blank=True, default="")
+    llm_api_base = models.CharField(max_length=500, blank=True, default="")
+
+    class Meta:
+        app_label = "linkedin"
+
+    def __str__(self):
+        return self.name
+
+
+class Membership(models.Model):
+    """User's role within an Organization."""
+
+    class Role(models.TextChoices):
+        ADMIN = "admin", "Admin"
+        MANAGER = "manager", "Manager"
+        OPERATOR = "operator", "Operator"
+        VIEWER = "viewer", "Viewer"
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="memberships")
+    organization = models.ForeignKey(
+        Organization, on_delete=models.CASCADE, related_name="memberships",
+    )
+    role = models.CharField(max_length=20, choices=Role.choices, default=Role.OPERATOR)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        app_label = "linkedin"
+        unique_together = [("user", "organization")]
+
+    def __str__(self):
+        return f"{self.user.username} @ {self.organization.name} ({self.role})"
+
+
 class Campaign(models.Model):
     name = models.CharField(max_length=200, unique=True)
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name="campaigns",
+        null=True, blank=True,
+    )
+    owner = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name="owned_campaigns",
+    )
     users = models.ManyToManyField(User, blank=True, related_name="campaigns")
     product_docs = models.TextField(blank=True)
     campaign_objective = models.TextField(blank=True)
@@ -87,16 +143,33 @@ class LinkedInProfile(models.Model):
         on_delete=models.SET_NULL,
         related_name="+",
     )
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name="linkedin_profiles",
+        null=True, blank=True,
+    )
     linkedin_username = models.CharField(max_length=200)
     linkedin_password = models.CharField(max_length=200)
     subscribe_newsletter = models.BooleanField(default=True)
-    active = models.BooleanField(default=True)
+    is_active = models.BooleanField(default=True)
     connect_daily_limit = models.PositiveIntegerField(default=20)
     connect_weekly_limit = models.PositiveIntegerField(default=100)
     follow_up_daily_limit = models.PositiveIntegerField(default=25)
     legal_accepted = models.BooleanField(default=False)
     cookie_data = models.JSONField(null=True, blank=True)
     newsletter_processed = models.BooleanField(default=False)
+
+    class DaemonStatus(models.TextChoices):
+        IDLE = "idle", "Idle"
+        RUNNING = "running", "Running"
+        PAUSED = "paused", "Paused"
+        ERROR = "error", "Error"
+
+    daemon_status = models.CharField(
+        max_length=20, choices=DaemonStatus.choices, default=DaemonStatus.IDLE,
+    )
+    last_heartbeat = models.DateTimeField(null=True, blank=True)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -238,6 +311,12 @@ class Task(models.Model):
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
     scheduled_at = models.DateTimeField()
     payload = models.JSONField(default=dict)
+    linkedin_profile = models.ForeignKey(
+        LinkedInProfile,
+        on_delete=models.CASCADE,
+        related_name="tasks",
+        null=True, blank=True,
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     started_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
@@ -248,6 +327,7 @@ class Task(models.Model):
         app_label = "linkedin"
         indexes = [
             models.Index(fields=["status", "scheduled_at"]),
+            models.Index(fields=["linkedin_profile", "status", "scheduled_at"]),
         ]
 
     def __str__(self):

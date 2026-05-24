@@ -78,7 +78,7 @@ def missing_keys() -> set[str]:
     if not Campaign.objects.exists():
         keys |= _CAMPAIGN_KEYS
 
-    if not LinkedInProfile.objects.filter(active=True).exists():
+    if not LinkedInProfile.objects.filter(is_active=True).exists():
         keys |= _ACCOUNT_KEYS
 
     cfg = SiteConfig.load()
@@ -218,7 +218,7 @@ def apply(config: OnboardConfig) -> None:
 
     # Account
     if (
-        not LinkedInProfile.objects.filter(active=True).exists()
+        not LinkedInProfile.objects.filter(is_active=True).exists()
         and config.linkedin_email
     ):
         _create_account(
@@ -251,4 +251,4 @@ def apply(config: OnboardConfig) -> None:
     # Legal
     if config.legal_acceptance:
         from linkedin.models import LinkedInProfile as LP
-        LP.objects.filter(legal_accepted=False, active=True).update(legal_accepted=True)
+        LP.objects.filter(legal_accepted=False, is_active=True).update(legal_accepted=True)

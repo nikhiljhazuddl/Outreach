@@ -18,6 +18,12 @@ class Lead(models.Model):
     urn = models.CharField(max_length=200, null=True, blank=True, unique=True, db_index=True)
     embedding = models.BinaryField(null=True, blank=True)
     disqualified = models.BooleanField(default=False)
+    organization = models.ForeignKey(
+        "linkedin.Organization",
+        on_delete=models.CASCADE,
+        related_name="leads",
+        null=True, blank=True,
+    )
     creation_date = models.DateTimeField(default=timezone.now)
     update_date = models.DateTimeField(auto_now=True)
 
