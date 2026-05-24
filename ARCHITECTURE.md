@@ -129,6 +129,21 @@ The multi-user platform replaces the daemon's `while True` loop with Celery task
 
 Legacy single-operator stack (`local.yml`) remains for the daemon-only mode. The multi-service stack uses `BUILD_ENV=production` so the Postgres driver is installed (`requirements/production.txt` adds `psycopg[binary]`).
 
+## Frontend (Phase 3)
+
+React 18 + Vite + Tailwind SPA under `frontend/`. Brand tokens (Zuddl purple palette + Plus Jakarta Sans/Inter fonts) live in `tailwind.config.js`. Built into a static bundle by `frontend/Dockerfile` and served by nginx with SPA fallback (`try_files $uri /index.html`) plus a proxy from `/api/` to the `api` service.
+
+- **`src/main.jsx`** — root: React Query + BrowserRouter + AuthProvider.
+- **`src/api/client.js`** — axios instance with JWT bearer interceptor. Access + refresh tokens persisted in localStorage. On 401, transparently calls `/api/auth/token/refresh/` and retries the original request; on refresh failure, clears tokens and redirects to `/login`.
+- **`src/auth/AuthContext.jsx`** — context with `user`, `loading`, `login(username, password)`, `logout()`. Bootstraps from `/users/me/` if a token is present.
+- **`src/auth/ProtectedRoute.jsx`** — gate that redirects unauthenticated users to `/login` (preserving `location.state.from` for post-login redirect).
+- **`src/components/Layout.jsx`** — sidebar + main outlet. Shows admin nav only when the user has an admin/manager membership (queries `/memberships/`).
+- **`src/components/Sidebar.jsx`** — dark-purple nav, Zuddl logotype, sectioned by role visibility.
+- **`src/components/{Topbar,MetricCard,DataTable,StatusBadge,EmptyState,LoadingSpinner}.jsx`** — shared UI primitives.
+- **Pages**: `Login`, `AcceptInvite` (placeholder until Phase 6), `Onboarding` (3-step wizard: LinkedIn → campaign → launch), `Dashboard` (metric cards + pipeline bar chart, polls every 30s), `Campaigns` / `CampaignCreate` / `CampaignDetail` (tabs: Pipeline / Leads / Settings), `Leads` / `LeadDetail`, `Settings` (tabs: LinkedIn / Rate limits / Profile — includes start/pause buttons that POST to the `LinkedInProfile` action endpoints), `SalesforceSetup` (placeholder until Phase 4), `TeamMembers` (Membership list), `OrgDashboard` (aggregates per-user dashboards via `/dashboard/?user_id=N`).
+
+UX principles followed: cards on `#F7F3FF` background, white panels with `#E4E7EC` borders, purple as accent (not background), big metric numbers in Plus Jakarta Sans bold, role-based nav hiding (operators don't see Admin section).
+
 ## CRM Data Model
 
 - **SiteConfig** (`linkedin/models.py`) — Singleton (pk=1). `llm_provider` (TextChoices: openai/anthropic/google/groq/mistral/cohere/openai_compatible), `llm_api_key`, `ai_model`, `llm_api_base`. Accessed via `SiteConfig.load()`; `linkedin/llm.py:get_llm_model()` is the single factory that turns it into a `pydantic_ai.models.Model`.
