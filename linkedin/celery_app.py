@@ -16,4 +16,4 @@ app = Celery("openoutreach")
 app.config_from_object("django.conf:settings", namespace="CELERY")
 # `linkedin/tasks/` is the daemon's handler package, not a Celery module.
 # Look for `celery_tasks.py` instead so the two don't collide.
-app.autodiscover_tasks(["linkedin"], related_name="celery_tasks")
+app.autodiscover_tasks(["linkedin", "salesforce_sync"], related_name="celery_tasks")

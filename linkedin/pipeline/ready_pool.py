@@ -50,11 +50,48 @@ def promote_to_ready(session, qualifier: BayesianQualifier, threshold: float) ->
     for prob, p in zip(probs, valid):
         if prob > threshold:
             pid = p.get("public_identifier", "?")
+            if _has_org_collision(p["lead_id"], session.campaign):
+                logger.info(
+                    "%s skipped — already in pipeline via another operator in this org",
+                    pid,
+                )
+                continue
             logger.info("%s READY_TO_CONNECT (P(f>0.5)=%.3f)", pid, prob)
             set_profile_state(session, p["public_identifier"], ProfileState.READY_TO_CONNECT.value)
             promoted += 1
 
     return promoted
+
+
+def _has_org_collision(lead_id: int, campaign) -> bool:
+    """True if another active deal in this org already targets this lead.
+
+    Prevents two operators in the same org from sending connect requests to
+    the same LinkedIn profile from two different accounts (looks like spam to
+    the recipient, gets flagged by LinkedIn).
+    """
+    from crm.models import Deal
+
+    if campaign.organization_id is None:
+        # Backward-compat: legacy single-tenant data has no org — disable check.
+        return False
+
+    active = (
+        ProfileState.READY_TO_CONNECT.value,
+        ProfileState.PENDING.value,
+        ProfileState.CONNECTED.value,
+        ProfileState.COMPLETED.value,
+    )
+    return (
+        Deal.objects
+        .filter(
+            lead_id=lead_id,
+            campaign__organization=campaign.organization,
+            state__in=active,
+        )
+        .exclude(campaign=campaign)
+        .exists()
+    )
 
 
 def find_ready_candidate(session, qualifier: BayesianQualifier) -> dict | None:

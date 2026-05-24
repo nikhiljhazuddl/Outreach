@@ -14,6 +14,8 @@ _INTERVALS = [
      "linkedin: schedule active profiles"),
     (5, IntervalSchedule.MINUTES, "linkedin.celery_tasks.health_check",
      "linkedin: heartbeat health check"),
+    (5, IntervalSchedule.MINUTES, "salesforce_sync.celery_tasks.poll_all_salesforce_orgs",
+     "salesforce: poll all orgs"),
 ]
 
 
