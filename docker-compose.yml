@@ -1,0 +1,104 @@
+# docker-compose.yml — multi-user platform (Postgres + Redis + Celery + API).
+#
+# Legacy single-operator mode (one daemon, SQLite, no API) lives in local.yml.
+# This file is the multi-tenant stack; bring it up with `docker compose up`.
+#
+# Scale workers horizontally for more concurrent LinkedIn profiles:
+#     docker compose up --scale celery-worker=4
+# Each worker handles one profile at a time (concurrency=1 per worker —
+# Playwright sync is not thread-safe, so we scale by process, not by thread).
+
+x-app-env: &app-env
+  DATABASE_URL: postgres://openoutreach:${DB_PASSWORD:-changeme}@db:5432/openoutreach
+  REDIS_URL: redis://redis:6379/0
+  CELERY_BROKER_URL: redis://redis:6379/1
+  CELERY_RESULT_BACKEND: redis://redis:6379/2
+  SECRET_KEY: ${SECRET_KEY:-openoutreach-local-dev-key-change-in-production}
+  DEBUG: ${DEBUG:-true}
+  ALLOWED_HOSTS: ${ALLOWED_HOSTS:-*}
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5173}
+  SALESFORCE_CLIENT_ID: ${SALESFORCE_CLIENT_ID:-}
+  SALESFORCE_CLIENT_SECRET: ${SALESFORCE_CLIENT_SECRET:-}
+  SALESFORCE_REDIRECT_URI: ${SALESFORCE_REDIRECT_URI:-}
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: openoutreach
+      POSTGRES_USER: openoutreach
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-changeme}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U openoutreach"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: ./compose/linkedin/Dockerfile
+      args:
+        - BUILD_ENV=production
+    command: ["/start-api"]
+    environment:
+      <<: *app-env
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  celery-worker:
+    build:
+      context: .
+      dockerfile: ./compose/linkedin/Dockerfile
+      args:
+        - BUILD_ENV=production
+    command: ["/start-celery-worker"]
+    environment:
+      <<: *app-env
+      ENABLE_VNC: "false"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_started
+
+  celery-beat:
+    build:
+      context: .
+      dockerfile: ./compose/linkedin/Dockerfile
+      args:
+        - BUILD_ENV=production
+    command: ["/start-celery-beat"]
+    environment:
+      <<: *app-env
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_started
+
+volumes:
+  pgdata:

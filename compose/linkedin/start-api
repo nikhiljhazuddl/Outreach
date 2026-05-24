@@ -1,0 +1,17 @@
+#!/bin/bash
+# compose/linkedin/start-api
+# Applies migrations, bootstraps CRM + Beat schedule, then serves HTTP.
+
+set -o errexit
+set -o pipefail
+set -o nounset
+
+python manage.py migrate --no-input
+python manage.py setup_crm
+python manage.py setup_celery_beat
+
+exec gunicorn linkedin.wsgi:application \
+    --bind 0.0.0.0:8000 \
+    --workers "${GUNICORN_WORKERS:-4}" \
+    --access-logfile - \
+    --error-logfile -

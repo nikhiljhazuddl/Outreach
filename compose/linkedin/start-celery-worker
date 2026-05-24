@@ -1,0 +1,22 @@
+#!/bin/bash
+# compose/linkedin/start-celery-worker
+# Boots Xvfb (Playwright needs a display) then launches Celery worker.
+
+set -o errexit
+set -o pipefail
+set -o nounset
+
+rm -f /tmp/.X99-lock
+Xvfb :99 -screen 0 1920x1080x24 &
+sleep 1
+export DISPLAY=:99
+
+if [ "${ENABLE_VNC:-false}" = "true" ]; then
+    x11vnc -display :99 -forever -shared -nopw &
+    websockify --web /opt/noVNC 6080 localhost:5900 &
+fi
+
+# Concurrency=1 per worker is intentional: one browser session per profile,
+# and Playwright sync is not thread-safe. To run more profiles in parallel,
+# scale the celery-worker service (docker compose up --scale celery-worker=N).
+exec celery -A linkedin.celery_app worker -l info --concurrency=1

@@ -101,9 +101,33 @@ DRF + JWT API mounted at `/api/`. Routed by `linkedin/api_urls.py`; viewsets in 
 
 ## Per-Profile Task Scoping
 
-`linkedin/tasks/scheduler.py` exposes `bind_linkedin_profile(profile)` — a contextvar context manager set by the daemon (and, in Phase 2, the Celery worker) around each task cycle. `_insert_task` reads the contextvar and stamps `linkedin_profile` on every created Task. `reconcile(session)` wraps its work in `bind_linkedin_profile(session.linkedin_profile)` and filters stale-running recovery to the bound profile so two parallel workers don't recover each other's tasks.
+`linkedin/tasks/scheduler.py` exposes `bind_linkedin_profile(profile)` — a contextvar context manager set by the daemon and the Celery worker around each task cycle. `_insert_task` reads the contextvar and stamps `linkedin_profile` on every created Task. `reconcile(session)` wraps its work in `bind_linkedin_profile(session.linkedin_profile)` and filters stale-running recovery to the bound profile so two parallel workers don't recover each other's tasks.
 
-`daemon.run_daemon(session)` claims tasks via `Task.objects.filter(linkedin_profile=session.linkedin_profile).claim_next()` — the daemon is single-profile by construction. Phase 2 replaces the `while True` loop with a Celery task that wraps the same handler dispatch.
+`daemon.run_daemon(session)` claims tasks via `Task.objects.filter(linkedin_profile=session.linkedin_profile).claim_next()` — the daemon is single-profile by construction. The Celery worker (`run_user_task_cycle` in `linkedin/celery_tasks.py`) wraps the same handler dispatch in a single function invocation, so the platform runs N profiles in parallel by scaling worker processes instead of running N daemons.
+
+## Celery Workers (Phase 2)
+
+The multi-user platform replaces the daemon's `while True` loop with Celery tasks that each run one cycle of one profile's handler dispatch. The existing handler functions (`handle_connect`, `handle_check_pending`, `handle_follow_up`) and `reconcile` are reused unchanged.
+
+- **`linkedin/celery_app.py`** — Celery instance, autodiscovers `linkedin/celery_tasks.py` (NOT `linkedin/tasks/` — that package is the daemon's handler dispatch). `app.config_from_object("django.conf:settings", namespace="CELERY")` pulls `CELERY_BROKER_URL` / `CELERY_RESULT_BACKEND` / `CELERY_BEAT_SCHEDULER` from Django settings.
+- **`linkedin/celery_tasks.run_user_task_cycle(profile_id)`** — One cycle for one LinkedInProfile. Bails on inactive/missing profile or outside active hours. Updates `daemon_status=RUNNING` + `last_heartbeat`, gets/creates the browser session, selects the campaign (first non-freemium), claims the next pending task for this profile (or `reconcile`s + retries), dispatches via `_HANDLERS` wrapped in `bind_linkedin_profile`. `AuthenticationError` triggers `session.reauthenticate()`; other handler errors mark the task FAILED and let the next reconcile re-create it. Always resets `daemon_status=IDLE` + refreshes heartbeat in `finally`.
+- **`linkedin/celery_tasks.schedule_all_active_profiles()`** — Beat-driven dispatcher (every 2 min). Enumerates `LinkedInProfile` rows where `is_active=True`, `legal_accepted=True`, and `daemon_status in (idle, error)`, and dispatches one `run_user_task_cycle` per profile. Skips profiles in RUNNING so we don't double-dispatch.
+- **`linkedin/celery_tasks.health_check()`** — Beat-driven (every 5 min). Marks profiles as `error` if their `last_heartbeat` is older than `HEARTBEAT_STALE_SECONDS` (600s). Errored profiles are still eligible for `schedule_all_active_profiles` dispatch — the next cycle re-establishes the session.
+- **`management/commands/setup_celery_beat.py`** — Idempotent. Creates `IntervalSchedule` + `PeriodicTask` rows for the two Beat-driven tasks above. Run from the API container's entrypoint (`/start-api`).
+- **Browser registry threading** — `linkedin/browser/registry.py` is process-local (each Celery worker process gets its own `_sessions` dict). Guarded by `threading.Lock` for thread-safe first-touch. `drop_session(profile)` removes a cached session.
+- **Concurrency model** — Workers run `--concurrency=1` because Playwright sync isn't thread-safe. Parallelism = process scaling (`docker compose up --scale celery-worker=N`). One worker process handles one profile at a time; profiles are multiplexed by Beat dispatching cycles in round-robin fashion.
+
+## Docker Topology (Phase 2)
+
+`docker-compose.yml` (project root) is the multi-user stack:
+
+- **`db`** — Postgres 16 alpine. Volume-mounted at `pgdata:/var/lib/postgresql/data`. Healthcheck via `pg_isready`.
+- **`redis`** — Redis 7 alpine, used as Celery broker (`/1`) + result backend (`/2`).
+- **`api`** — gunicorn serving `linkedin.wsgi:application`. Entrypoint `/start-api`: applies migrations → `setup_crm` → `setup_celery_beat` → exec gunicorn. Port 8000.
+- **`celery-worker`** — Celery worker (`--concurrency=1`). Entrypoint `/start-celery-worker` starts Xvfb (for Playwright) then exec celery. Scale with `--scale celery-worker=N`.
+- **`celery-beat`** — Celery Beat scheduler reading from `django_celery_beat.schedulers:DatabaseScheduler`. Entrypoint `/start-celery-beat`.
+
+Legacy single-operator stack (`local.yml`) remains for the daemon-only mode. The multi-service stack uses `BUILD_ENV=production` so the Postgres driver is installed (`requirements/production.txt` adds `psycopg[binary]`).
 
 ## CRM Data Model
 

@@ -38,7 +38,11 @@ WORKDIR ${APP_HOME}
 
 COPY ./compose/linkedin/entrypoint /entrypoint
 COPY ./compose/linkedin/start /start
-RUN sed -i 's/\r$//g' /entrypoint /start && chmod +x /entrypoint /start
+COPY ./compose/linkedin/start-api /start-api
+COPY ./compose/linkedin/start-celery-worker /start-celery-worker
+COPY ./compose/linkedin/start-celery-beat /start-celery-beat
+RUN sed -i 's/\r$//g' /entrypoint /start /start-api /start-celery-worker /start-celery-beat \
+    && chmod +x /entrypoint /start /start-api /start-celery-worker /start-celery-beat
 
 COPY --chown=ubuntu:ubuntu . ${APP_HOME}
 RUN chown ubuntu:ubuntu ${APP_HOME}

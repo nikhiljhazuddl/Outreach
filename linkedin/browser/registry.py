@@ -2,20 +2,38 @@
 from __future__ import annotations
 
 import logging
+import threading
 
 logger = logging.getLogger(__name__)
 
+# Process-local cache of live browser sessions, keyed by LinkedInProfile.pk.
+# Sessions hold Playwright resources (browser, context, page) that are NOT
+# safe to share across processes — each Celery worker process gets its own
+# cache. The lock guards the dict against concurrent first-touch within a
+# worker that's configured for thread-pool concurrency.
 _sessions: dict[int, "AccountSession"] = {}
+_sessions_lock = threading.Lock()
 
 
 def get_or_create_session(linkedin_profile) -> "AccountSession":
     from linkedin.browser.session import AccountSession
 
     pk = linkedin_profile.pk
-    if pk not in _sessions:
-        _sessions[pk] = AccountSession(linkedin_profile)
-        logger.debug("Created new account session for %s", linkedin_profile)
-    return _sessions[pk]
+    with _sessions_lock:
+        if pk not in _sessions:
+            _sessions[pk] = AccountSession(linkedin_profile)
+            logger.debug("Created new account session for %s", linkedin_profile)
+        return _sessions[pk]
+
+
+def drop_session(linkedin_profile) -> None:
+    """Remove a cached session (e.g. after a worker decides to recycle it).
+
+    Caller is responsible for closing the AccountSession beforehand if it
+    owns live Playwright resources.
+    """
+    with _sessions_lock:
+        _sessions.pop(linkedin_profile.pk, None)
 
 
 def get_first_active_profile():
