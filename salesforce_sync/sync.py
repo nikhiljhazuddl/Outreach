@@ -3,6 +3,7 @@
 Called by the Beat-driven Celery task on `sync_interval_minutes` cadence
 (default 5m). For each Org with an active connection:
 
+Lead/Contact polling (Type 1 — cold outreach):
 1. Query SF for Leads + Contacts modified since ``last_sync_at`` whose
    ``LinkedIn_Profile_URL__c`` is populated.
 2. Resolve each record's owner → ``LinkedInProfile`` via
@@ -13,13 +14,23 @@ Called by the Beat-driven Celery task on `sync_interval_minutes` cadence
    creates the connect Task scoped to the right LinkedInProfile.
 5. Anti-collision: if another active deal in the same org already targets
    this lead, skip (prevents two operators connecting from two LinkedIn accounts).
-6. Audit via ``SyncLog`` + ``SalesforceRecord``.
+
+Disco Task polling (Type 2 — post-discovery dual outreach):
+6. Query SF Tasks where Subject LIKE ``disco_task_subject_pattern`` and
+   Status = 'Completed', modified since ``last_sync_at``.
+7. Resolve the Task's WhoId (Lead/Contact) → platform Lead via linkedin_url.
+8. Find the owner's post_disco campaign AND the org's admin_outreach_profile's
+   post_disco campaign.  Create two Deals (same ``disco_pair_id``) so both
+   accounts send a connection request and warm follow-up independently.
+
+Audit via ``SyncLog`` + ``SalesforceRecord``.
 """
 from __future__ import annotations
 
 import logging
 from datetime import timedelta
 
+from django.db import transaction
 from django.utils import timezone
 
 from crm.models import Deal, Lead
@@ -81,12 +92,21 @@ def _campaign_for(profile: LinkedInProfile) -> Campaign | None:
     return qs.filter(is_freemium=False).first() or qs.first()
 
 
-def _has_org_collision(lead: Lead, organization: Organization, exclude_campaign: Campaign) -> bool:
+def _has_org_collision(
+    lead: Lead,
+    organization: Organization,
+    exclude_campaign: Campaign,
+    disco_pair_id: int | None = None,
+) -> bool:
     """True if another active deal in this org already targets this lead.
 
     "Active" = anywhere from READY_TO_CONNECT through CONNECTED/COMPLETED.
     QUALIFIED is excluded because that's the pre-outreach state we're trying
     to land in ourselves.
+
+    Deals sharing the same ``disco_pair_id`` are intentionally parallel
+    (owner + admin for Type 2 outreach) and are excluded from the collision
+    check.
     """
     active = (
         ProfileState.READY_TO_CONNECT.value,
@@ -94,12 +114,90 @@ def _has_org_collision(lead: Lead, organization: Organization, exclude_campaign:
         ProfileState.CONNECTED.value,
         ProfileState.COMPLETED.value,
     )
-    return (
+    qs = (
         Deal.objects
         .filter(lead=lead, campaign__organization=organization, state__in=active)
         .exclude(campaign=exclude_campaign)
-        .exists()
     )
+    if disco_pair_id is not None:
+        qs = qs.exclude(disco_pair_id=disco_pair_id)
+    return qs.exists()
+
+
+def _build_disco_task_query(pattern: str, since) -> str:
+    since_str = since.strftime(_SF_DT_FMT)
+    safe = pattern.replace("'", "\\'")
+    return (
+        "SELECT Id, OwnerId, Owner.Name, Owner.Email, WhoId, WhatId "
+        "FROM Task "
+        f"WHERE Subject LIKE '%{safe}%' "
+        "AND Status = 'Completed' "
+        f"AND LastModifiedDate > {since_str}"
+    )
+
+
+def _get_linkedin_url_for_sf_id(sf, sf_id: str) -> str | None:
+    """Fetch LinkedIn_Profile_URL__c from a Lead or Contact by Id."""
+    for obj_type in ("Lead", "Contact"):
+        try:
+            result = sf.query(
+                f"SELECT Id, LinkedIn_Profile_URL__c FROM {obj_type} WHERE Id = '{sf_id}'"
+            )
+            records = result.get("records", [])
+            if records:
+                return (records[0].get("LinkedIn_Profile_URL__c") or "").strip() or None
+        except Exception:
+            continue
+    return None
+
+
+def _post_disco_campaign_for(profile: LinkedInProfile) -> Campaign | None:
+    """Find or create the post_disco campaign for a LinkedInProfile."""
+    qs = Campaign.objects.filter(
+        owner=profile.user,
+        organization=profile.organization,
+        outreach_type=Campaign.OutreachType.POST_DISCO,
+    )
+    existing = qs.first()
+    if existing:
+        return existing
+    # Auto-create a bare post_disco campaign so no manual setup is needed.
+    camp, _ = Campaign.objects.get_or_create(
+        name=f"{profile.user.username} Post-Discovery",
+        defaults={
+            "organization": profile.organization,
+            "owner": profile.user,
+            "outreach_type": Campaign.OutreachType.POST_DISCO,
+            "campaign_objective": "Warm follow-up after a discovery call.",
+        },
+    )
+    return camp
+
+
+def _create_disco_deal(
+    lead: Lead,
+    campaign: Campaign,
+    profile: LinkedInProfile,
+    disco_pair_id: int,
+    sf_task_id: str,
+) -> Deal | None:
+    """Create a READY_TO_CONNECT deal for one side of a disco pair.
+
+    Returns None if a deal for (lead, campaign) already exists.
+    """
+    deal, created = Deal.objects.get_or_create(
+        lead=lead, campaign=campaign,
+        defaults={
+            "state": ProfileState.READY_TO_CONNECT.value,
+            "disco_pair_id": disco_pair_id,
+            "reason": f"Post-discovery outreach triggered by SF Task {sf_task_id}",
+        },
+    )
+    if not created:
+        return None
+    with bind_linkedin_profile(profile):
+        on_deal_state_entered(deal)
+    return deal
 
 
 def run_sf_sync(organization_id: int) -> SyncLog:
@@ -128,6 +226,21 @@ def run_sf_sync(organization_id: int) -> SyncLog:
             for record in result.get("records", []):
                 records_found += 1
                 if _process_record(org, record, record_type):
+                    records_created += 1
+
+        # Type 2: post-discovery dual outreach via completed disco Tasks.
+        if config.disco_task_subject_pattern:
+            try:
+                task_result = sf.query_all(
+                    _build_disco_task_query(config.disco_task_subject_pattern, since)
+                )
+            except Exception as e:
+                logger.warning("SF Task query failed for org %s: %s", org.slug, e)
+                task_result = {"records": []}
+
+            for sf_task in task_result.get("records", []):
+                records_found += 1
+                if _process_disco_task(org, sf_task, sf):
                     records_created += 1
 
         log.records_found = records_found
@@ -190,7 +303,7 @@ def _process_record(org: Organization, record: dict, record_type: str) -> bool:
         lead.save(update_fields=["organization"])
 
     # Anti-collision: another user in this org is already contacting this lead.
-    if _has_org_collision(lead, org, campaign):
+    if _has_org_collision(lead, org, campaign, disco_pair_id=None):
         logger.warning(
             "SF: lead %s already in pipeline via another operator in org %s — skipping",
             public_id, org.slug,
@@ -240,3 +353,98 @@ def _process_record(org: Organization, record: dict, record_type: str) -> bool:
         return True
 
     return False
+
+
+def _process_disco_task(org: Organization, sf_task: dict, sf) -> bool:
+    """Handle one completed SF Task for post-discovery dual outreach.
+
+    Creates two Deals sharing a ``disco_pair_id`` — one for the AE/SDR's
+    post_disco campaign and one for the org's admin_outreach_profile campaign.
+    Returns True if at least one new Deal was created.
+    """
+    task_id = sf_task["Id"]
+
+    # Already processed?
+    if SalesforceRecord.objects.filter(organization=org, sf_record_id=task_id).exists():
+        return False
+
+    who_id = sf_task.get("WhoId")
+    if not who_id:
+        logger.debug("SF Task %s has no WhoId — skipping", task_id)
+        return False
+
+    linkedin_url = _get_linkedin_url_for_sf_id(sf, who_id)
+    if not linkedin_url:
+        logger.info("SF Task %s WhoId %s has no LinkedIn URL — skipping", task_id, who_id)
+        return False
+
+    public_id = url_to_public_id(linkedin_url)
+    if not public_id:
+        logger.warning("SF Task %s: cannot parse public_id from %s", task_id, linkedin_url)
+        return False
+
+    lead, _ = Lead.objects.get_or_create(
+        linkedin_url=linkedin_url,
+        defaults={"public_identifier": public_id, "organization": org},
+    )
+    if lead.organization_id is None:
+        lead.organization = org
+        lead.save(update_fields=["organization"])
+
+    owner = sf_task.get("Owner") or {}
+    sf_owner_id = sf_task["OwnerId"]
+    owner_profile = resolve_owner_to_profile(
+        org, sf_owner_id, owner.get("Name", ""), owner.get("Email", ""),
+    )
+
+    admin_profile: LinkedInProfile | None = org.admin_outreach_profile
+
+    if not owner_profile and not admin_profile:
+        logger.warning(
+            "SF Task %s: no owner profile and no admin_outreach_profile — skipping", task_id,
+        )
+        _mark_sf_record(org, task_id, "Task", sf_owner_id, linkedin_url, lead, None, False)
+        return False
+
+    # Allocate a shared pair id so collision checks know these deals are siblings.
+    # We use the max existing disco_pair_id + 1, serialised inside a transaction.
+    with transaction.atomic():
+        from django.db.models import Max
+        max_pair = Deal.objects.aggregate(m=Max("disco_pair_id"))["m"] or 0
+        disco_pair_id = max_pair + 1
+
+    created_any = False
+
+    # Post-disco deals bypass the cold-outreach collision check — they are
+    # intentional warm follow-ups after a discovery call and are allowed to
+    # run alongside (or after) existing cold outreach deals.
+    if owner_profile:
+        campaign = _post_disco_campaign_for(owner_profile)
+        deal = _create_disco_deal(lead, campaign, owner_profile, disco_pair_id, task_id)
+        if deal:
+            created_any = True
+
+    if admin_profile and admin_profile != owner_profile:
+        campaign = _post_disco_campaign_for(admin_profile)
+        deal = _create_disco_deal(lead, campaign, admin_profile, disco_pair_id, task_id)
+        if deal:
+            created_any = True
+
+    _mark_sf_record(org, task_id, "Task", sf_owner_id, linkedin_url, lead, None, created_any)
+    return created_any
+
+
+def _mark_sf_record(
+    org, sf_record_id, record_type, sf_owner_id, linkedin_url, lead, deal, automation_triggered,
+):
+    SalesforceRecord.objects.update_or_create(
+        organization=org, sf_record_id=sf_record_id,
+        defaults={
+            "record_type": record_type,
+            "sf_owner_id": sf_owner_id,
+            "linkedin_url": linkedin_url,
+            "lead": lead,
+            "deal": deal,
+            "automation_triggered": automation_triggered,
+        },
+    )

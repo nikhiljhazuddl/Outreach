@@ -42,6 +42,9 @@ class Deal(models.Model):
     reason = models.TextField(blank=True, default="")
     connect_attempts = models.IntegerField(default=0)
     backoff_hours = models.IntegerField(default=0)
+    # Groups the owner-deal and admin-deal created together for post-disco
+    # dual outreach. NULL for regular cold-outreach deals.
+    disco_pair_id = models.IntegerField(null=True, blank=True, db_index=True)
     profile_summary = models.JSONField(null=True, blank=True, default=None)
     chat_summary = models.JSONField(null=True, blank=True, default=None)
     creation_date = models.DateTimeField(default=timezone.now)

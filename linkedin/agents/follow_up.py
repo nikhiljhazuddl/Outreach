@@ -145,11 +145,14 @@ def _render_system_prompt(session, deal, recent_messages: list) -> str:
     self_name = f"{self_prof.get('first_name', '')} {self_prof.get('last_name', '')}".strip() or session.django_user.username
 
     now = timezone.now()
+    from linkedin.models import Campaign as CampaignModel
+    is_post_disco = getattr(campaign, "outreach_type", "") == CampaignModel.OutreachType.POST_DISCO
     return template.render(
         self_name=self_name,
         product_docs=campaign.product_docs or "",
         campaign_objective=campaign.campaign_objective or "",
         booking_link=campaign.booking_link or "",
+        is_post_disco=is_post_disco,
         profile_summary=_format_facts(deal.profile_summary),
         chat_summary=_format_facts(deal.chat_summary),
         recent_messages=_format_recent_messages(recent_messages, now),

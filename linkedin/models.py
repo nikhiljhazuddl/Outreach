@@ -69,6 +69,15 @@ class Organization(models.Model):
     ai_model = models.CharField(max_length=200, blank=True, default="")
     llm_api_base = models.CharField(max_length=500, blank=True, default="")
 
+    # Post-discovery dual outreach: the LinkedIn account that sends the
+    # admin-side connection + follow-up alongside the deal owner's account.
+    admin_outreach_profile = models.ForeignKey(
+        "LinkedInProfile",
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name="+",
+    )
+
     class Meta:
         app_label = "linkedin"
 
@@ -101,6 +110,10 @@ class Membership(models.Model):
 
 
 class Campaign(models.Model):
+    class OutreachType(models.TextChoices):
+        COLD = "cold", "Cold outreach"
+        POST_DISCO = "post_disco", "Post-discovery"
+
     name = models.CharField(max_length=200, unique=True)
     organization = models.ForeignKey(
         Organization,
@@ -118,6 +131,11 @@ class Campaign(models.Model):
     product_docs = models.TextField(blank=True)
     campaign_objective = models.TextField(blank=True)
     booking_link = models.URLField(max_length=500, blank=True)
+    outreach_type = models.CharField(
+        max_length=20,
+        choices=OutreachType.choices,
+        default=OutreachType.COLD,
+    )
     is_freemium = models.BooleanField(default=False)
     action_fraction = models.FloatField(default=0.2)
     seed_public_ids = models.JSONField(default=list, blank=True)

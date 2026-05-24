@@ -189,6 +189,171 @@ class TestRunSfSync:
         assert rec.automation_triggered is False
 
 
+# ──────────────────── Post-discovery dual outreach ─────────────────────
+
+
+def _patch_sf_with_tasks(task_records, linkedin_url_by_who_id):
+    """Fake get_sf_client for disco Task tests.
+
+    Lead/Contact polling returns empty so _process_record is never called.
+    sf.query() handles _get_linkedin_url_for_sf_id lookups via who_id.
+    """
+    mock_sf = MagicMock()
+
+    def _query_all(soql):
+        if "FROM Task" in soql:
+            return {"records": task_records}
+        return {"records": []}
+
+    def _query(soql):
+        # _get_linkedin_url_for_sf_id queries Lead then Contact by Id.
+        for who_id, url in linkedin_url_by_who_id.items():
+            if f"'{who_id}'" in soql:
+                return {"records": [{"Id": who_id, "LinkedIn_Profile_URL__c": url}]}
+        return {"records": []}
+
+    mock_sf.query_all.side_effect = _query_all
+    mock_sf.query.side_effect = _query
+    return patch("salesforce_sync.sync.get_sf_client", return_value=mock_sf)
+
+
+class TestDiscoOutreach:
+    """Type 2: completed discovery task → dual-account connection requests."""
+
+    @pytest.fixture
+    def bob(self, db, org):
+        u = User.objects.create_user("bob", "bob@acme.com", "pw")
+        Membership.objects.create(user=u, organization=org, role=Membership.Role.ADMIN)
+        return u
+
+    @pytest.fixture
+    def bob_profile(self, bob, org):
+        return LinkedInProfile.objects.create(
+            user=bob, organization=org,
+            linkedin_username="bob@li", linkedin_password="x", is_active=True,
+        )
+
+    @pytest.fixture
+    def org_with_admin(self, org, bob_profile):
+        org.admin_outreach_profile = bob_profile
+        org.save()
+        return org
+
+    def test_disco_task_creates_two_deals(
+        self, sf_config, org_with_admin, alice, alice_profile, alice_campaign, bob_profile,
+    ):
+        """A completed disco SF Task creates owner + admin deals sharing disco_pair_id."""
+        sf_task = {
+            "Id": "00T001",
+            "OwnerId": "005alice",
+            "Owner": {"Name": "Alice", "Email": "alice@acme.com"},
+            "WhoId": "003contact01",
+            "WhatId": None,
+        }
+
+        with _patch_sf_with_tasks([sf_task], {"003contact01": "https://www.linkedin.com/in/disco-lead/"}):
+            log = run_sf_sync(org_with_admin.pk)
+
+        assert log.status == SyncLog.Status.COMPLETED
+
+        lead = Lead.objects.get(public_identifier="disco-lead")
+        deals = Deal.objects.filter(lead=lead)
+        assert deals.count() == 2
+
+        pair_ids = set(d.disco_pair_id for d in deals)
+        assert len(pair_ids) == 1
+        assert None not in pair_ids
+
+        campaigns = {d.campaign for d in deals}
+        owners = {d.campaign.owner for d in deals}
+        assert alice in owners
+        assert bob_profile.user in owners
+
+        # Both are post_disco campaigns.
+        for d in deals:
+            assert d.campaign.outreach_type == Campaign.OutreachType.POST_DISCO
+
+    def test_disco_task_idempotent(
+        self, sf_config, org_with_admin, alice, alice_profile, alice_campaign, bob_profile,
+    ):
+        """Running the sync twice for the same Task creates no extra deals."""
+        sf_task = {
+            "Id": "00T002",
+            "OwnerId": "005alice",
+            "Owner": {"Name": "Alice", "Email": "alice@acme.com"},
+            "WhoId": "003idm01",
+            "WhatId": None,
+        }
+        with _patch_sf_with_tasks([sf_task], {"003idm01": "https://www.linkedin.com/in/idm-lead/"}):
+            run_sf_sync(org_with_admin.pk)
+            run_sf_sync(org_with_admin.pk)
+
+        lead = Lead.objects.get(public_identifier="idm-lead")
+        assert Deal.objects.filter(lead=lead).count() == 2
+
+    def test_disco_pair_bypasses_cold_collision_check(
+        self, sf_config, org_with_admin, alice, alice_profile, alice_campaign, bob_profile,
+    ):
+        """The admin + owner disco deals don't block each other via collision check."""
+        # Pre-existing cold deal for alice on same lead must NOT block the disco pair.
+        existing_lead = Lead.objects.create(
+            linkedin_url="https://www.linkedin.com/in/was-cold/",
+            public_identifier="was-cold", organization=org_with_admin,
+        )
+        Deal.objects.create(
+            lead=existing_lead, campaign=alice_campaign,
+            state=ProfileState.COMPLETED.value,
+        )
+
+        sf_task = {
+            "Id": "00T003",
+            "OwnerId": "005alice",
+            "Owner": {"Name": "Alice", "Email": "alice@acme.com"},
+            "WhoId": "003cold01",
+            "WhatId": None,
+        }
+
+        with _patch_sf_with_tasks([sf_task], {"003cold01": "https://www.linkedin.com/in/was-cold/"}):
+            run_sf_sync(org_with_admin.pk)
+
+        # Cold deal still there + two new disco deals.
+        all_deals = Deal.objects.filter(lead=existing_lead)
+        post_disco = [d for d in all_deals if d.disco_pair_id is not None]
+        assert len(post_disco) == 2
+
+    def test_no_admin_profile_creates_owner_deal_only(
+        self, sf_config, sf_config_no_admin, org, alice, alice_profile, alice_campaign,
+    ):
+        """Without admin_outreach_profile, only the owner deal is created."""
+        sf_task = {
+            "Id": "00T004",
+            "OwnerId": "005alice",
+            "Owner": {"Name": "Alice", "Email": "alice@acme.com"},
+            "WhoId": "003single01",
+            "WhatId": None,
+        }
+
+        with _patch_sf_with_tasks([sf_task], {"003single01": "https://www.linkedin.com/in/single/"}):
+            run_sf_sync(org.pk)
+
+        lead = Lead.objects.get(public_identifier="single")
+        deals = Deal.objects.filter(lead=lead, disco_pair_id__isnull=False)
+        assert deals.count() == 1
+        assert deals.first().campaign.owner == alice
+
+    @pytest.fixture
+    def sf_config_no_admin(self, db, org):
+        """sf_config without admin_outreach_profile on org (org.admin_outreach_profile is None)."""
+        from datetime import timedelta
+        return SalesforceConfig.objects.filter(organization=org).first() or \
+            SalesforceConfig.objects.create(
+                organization=org,
+                instance_url="https://acme.my.salesforce.com",
+                access_token="AT", refresh_token="RT",
+                token_expiry=timezone.now() + timedelta(hours=1),
+            )
+
+
 # ─────────────────────────── Beat fan-out ──────────────────────────────
 
 

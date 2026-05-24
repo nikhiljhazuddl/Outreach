@@ -24,6 +24,11 @@ class SalesforceConfig(models.Model):
     is_active = models.BooleanField(default=True)
     last_sync_at = models.DateTimeField(null=True, blank=True)
     sync_interval_minutes = models.IntegerField(default=5)
+    # SOQL LIKE pattern for Task.Subject that signals a completed discovery call.
+    # Empty = disco-task polling disabled.
+    disco_task_subject_pattern = models.CharField(
+        max_length=200, blank=True, default="Discovery",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -72,6 +77,7 @@ class SalesforceRecord(models.Model):
         LEAD = "Lead"
         CONTACT = "Contact"
         ACCOUNT = "Account"
+        TASK = "Task"
 
     organization = models.ForeignKey(
         "linkedin.Organization",
