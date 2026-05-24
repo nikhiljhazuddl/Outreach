@@ -9,6 +9,7 @@ from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from linkedin.api_views import (
     CampaignViewSet,
     DashboardView,
+    OrgDashboardView,
     DealViewSet,
     LeadViewSet,
     LinkedInProfileViewSet,
@@ -17,6 +18,7 @@ from linkedin.api_views import (
     TaskViewSet,
     UserViewSet,
 )
+from linkedin.api_views.exports import DealsCsvExportView
 from salesforce_sync.api_views import (
     OwnershipMappingViewSet,
     SalesforceConfigView,
@@ -41,6 +43,8 @@ urlpatterns = [
     path("auth/token/", TokenObtainPairView.as_view(), name="token_obtain_pair"),
     path("auth/token/refresh/", TokenRefreshView.as_view(), name="token_refresh"),
     path("dashboard/", DashboardView.as_view(), name="dashboard"),
+    path("dashboard/org/<int:org_id>/", OrgDashboardView.as_view(), name="dashboard-org"),
+    path("exports/org/<int:org_id>/deals.csv", DealsCsvExportView.as_view(), name="export-deals"),
     path("salesforce/config/", SalesforceConfigView.as_view(), name="sf-config"),
     path("salesforce/oauth/authorize/", SalesforceOAuthAuthorizeView.as_view(), name="sf-oauth-authorize"),
     path("salesforce/oauth/callback/", SalesforceOAuthCallbackView.as_view(), name="sf-oauth-callback"),

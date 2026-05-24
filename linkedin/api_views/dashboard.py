@@ -18,8 +18,96 @@ from rest_framework.views import APIView
 
 from crm.models import Deal, Outcome
 from linkedin.enums import ProfileState
-from linkedin.models import ActionLog, Campaign, LinkedInProfile
+from linkedin.models import ActionLog, Campaign, LinkedInProfile, Organization
 from linkedin.permissions import is_privileged, user_orgs
+
+
+class OrgDashboardView(APIView):
+    """Aggregated org-wide metrics + per-user breakdown.
+
+    Manager or admin in the target org required. Saves the frontend from
+    fanning out N per-user calls (it used to call /api/dashboard/?user_id=N
+    for each member; this endpoint does it server-side in one query batch).
+    """
+    permission_classes = (IsAuthenticated,)
+
+    def get(self, request, org_id):
+        org = Organization.objects.filter(pk=org_id).first()
+        if org is None:
+            raise NotFound("Organization not found.")
+        if not is_privileged(request.user, org):
+            raise PermissionDenied("Manager or admin role required.")
+
+        members = User.objects.filter(memberships__organization=org).distinct()
+        since_7d = timezone.now() - timedelta(days=7)
+
+        # Aggregate org-wide.
+        profile_ids = list(LinkedInProfile.objects.filter(organization=org).values_list("id", flat=True))
+        org_actions = (
+            ActionLog.objects
+            .filter(linkedin_profile_id__in=profile_ids, created_at__gte=since_7d)
+            .values_list("action_type")
+            .annotate(c=Count("id"))
+        )
+        action_totals = dict(org_actions)
+        connects_total = action_totals.get(ActionLog.ActionType.CONNECT, 0)
+        follow_ups_total = action_totals.get(ActionLog.ActionType.FOLLOW_UP, 0)
+
+        org_campaigns = Campaign.objects.filter(organization=org)
+        accepted_total = Deal.objects.filter(
+            campaign__in=org_campaigns,
+            state__in=[ProfileState.CONNECTED.value, ProfileState.COMPLETED.value],
+        ).count()
+        accept_rate = (accepted_total / connects_total) if connects_total else 0.0
+
+        # Per-user breakdown — one query per member's profile, batched in Python.
+        breakdown = []
+        for member in members:
+            profile = LinkedInProfile.objects.filter(user=member).first()
+            if profile is None:
+                continue
+            connects = ActionLog.objects.filter(
+                linkedin_profile=profile,
+                action_type=ActionLog.ActionType.CONNECT,
+                created_at__gte=since_7d,
+            ).count()
+            follow_ups = ActionLog.objects.filter(
+                linkedin_profile=profile,
+                action_type=ActionLog.ActionType.FOLLOW_UP,
+                created_at__gte=since_7d,
+            ).count()
+            my_campaigns = Campaign.objects.filter(owner=member)
+            accepted = Deal.objects.filter(
+                campaign__in=my_campaigns,
+                state__in=[ProfileState.CONNECTED.value, ProfileState.COMPLETED.value],
+            ).count()
+            rate = (accepted / connects) if connects else 0.0
+            breakdown.append({
+                "user": {"id": member.id, "username": member.username, "email": member.email},
+                "linkedin_profile": {
+                    "daemon_status": profile.daemon_status,
+                    "is_active": profile.is_active,
+                    "last_heartbeat": profile.last_heartbeat,
+                },
+                "metrics_7d": {
+                    "connects_sent": connects,
+                    "follow_ups_sent": follow_ups,
+                    "accepted": accepted,
+                    "acceptance_rate": round(rate, 3),
+                },
+            })
+
+        return Response({
+            "organization": {"id": org.id, "name": org.name, "slug": org.slug},
+            "totals_7d": {
+                "connects_sent": connects_total,
+                "follow_ups_sent": follow_ups_total,
+                "accepted": accepted_total,
+                "acceptance_rate": round(accept_rate, 3),
+                "operators": len(breakdown),
+            },
+            "per_user": breakdown,
+        })
 
 
 class DashboardView(APIView):
