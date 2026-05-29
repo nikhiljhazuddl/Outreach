@@ -1,5 +1,6 @@
 # linkedin/browser/login.py
 import logging
+import time
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
@@ -14,6 +15,17 @@ from linkedin.conf import (
 )
 
 logger = logging.getLogger(__name__)
+
+OTP_POLL_INTERVAL_S = 5   # how often to check the DB for a submitted OTP
+OTP_WAIT_TIMEOUT_S = 300  # 5 minutes before giving up
+
+OTP_INPUT_LOCATORS = [
+    lambda p: p.locator('input[name="pin"]'),
+    lambda p: p.locator('input[autocomplete="one-time-code"]'),
+    lambda p: p.locator('input[id*="otp"]'),
+    lambda p: p.locator('input[id*="pin"]'),
+    lambda p: p.locator('input[type="text"]').first,
+]
 
 LINKEDIN_LOGIN_URL = "https://www.linkedin.com/login"
 LINKEDIN_FEED_URL = "https://www.linkedin.com/feed/"
@@ -66,6 +78,68 @@ def dismiss_comply_gate(page, timeout_ms: int = COMPLY_PROBE_TIMEOUT_MS) -> bool
     return False
 
 
+def _wait_for_otp(session: "AccountSession") -> str:
+    """Signal otp_required status, then poll the DB until the user submits an OTP."""
+    from linkedin.models import LinkedInProfile
+
+    lp = session.linkedin_profile
+    logger.warning(colored("LinkedIn OTP challenge detected – waiting for user to submit OTP", "yellow") + f" for {session}")
+
+    lp.daemon_status = LinkedInProfile.DaemonStatus.OTP_REQUIRED
+    lp.pending_otp = ""
+    lp.save(update_fields=["daemon_status", "pending_otp"])
+
+    waited = 0
+    while waited < OTP_WAIT_TIMEOUT_S:
+        time.sleep(OTP_POLL_INTERVAL_S)
+        waited += OTP_POLL_INTERVAL_S
+        lp.refresh_from_db(fields=["pending_otp"])
+        if lp.pending_otp.strip():
+            otp = lp.pending_otp.strip()
+            logger.info(colored(f"OTP received: {otp}", "green") + f" for {session}")
+            # Clear it so it can't be replayed
+            lp.pending_otp = ""
+            lp.save(update_fields=["pending_otp"])
+            return otp
+
+    raise RuntimeError(f"OTP not submitted within {OTP_WAIT_TIMEOUT_S}s for {session}")
+
+
+def _handle_checkpoint(session: "AccountSession"):
+    """Detect OTP input on the challenge page and submit the code from DB."""
+    page = session.page
+    otp = _wait_for_otp(session)
+
+    # Try to find an OTP input field and fill it
+    otp_input = None
+    for factory in OTP_INPUT_LOCATORS:
+        locator = factory(page).first
+        try:
+            locator.wait_for(state="visible", timeout=3000)
+            otp_input = locator
+            break
+        except PlaywrightTimeoutError:
+            continue
+
+    if otp_input:
+        human_type(otp_input, otp)
+        # Submit — look for a submit button
+        for btn_locator in [
+            lambda p: p.locator('button[type="submit"]'),
+            lambda p: p.get_by_role("button", name="Submit"),
+            lambda p: p.get_by_role("button", name="Verify"),
+        ]:
+            btn = btn_locator(page).first
+            try:
+                btn.wait_for(state="visible", timeout=2000)
+                btn.click()
+                break
+            except PlaywrightTimeoutError:
+                continue
+    else:
+        logger.warning("Could not find OTP input field – page may have changed")
+
+
 def playwright_login(session: "AccountSession"):
     page = session.page
     lp = session.linkedin_profile
@@ -86,13 +160,18 @@ def playwright_login(session: "AccountSession"):
     submit = resolve_locator(page, SUBMIT_LOCATORS)
     submit.click()
     dismiss_comply_gate(page)
-    goto_page(
-        session,
-        action=lambda: None,
-        expected_url_pattern="/feed",
-        timeout=BROWSER_LOGIN_TIMEOUT_MS,
-        error_message="Login failed – no redirect to feed",
-    )
+
+    # Wait briefly to see where we land
+    try:
+        page.wait_for_url("**/feed**", timeout=BROWSER_LOGIN_TIMEOUT_MS)
+    except PlaywrightTimeoutError:
+        current = page.url
+        if "/checkpoint/challenge" in current or "/checkpoint/lg" in current:
+            _handle_checkpoint(session)
+            # After OTP submission, wait for feed redirect
+            page.wait_for_url("**/feed**", timeout=BROWSER_LOGIN_TIMEOUT_MS)
+        else:
+            raise RuntimeError(f"Login failed – no redirect to feed → expected '/feed' | got '{current}'")
 
 
 def launch_browser(storage_state=None):

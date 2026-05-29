@@ -18,7 +18,7 @@ const STATE_TONE = {
   QUALIFIED: 'purple',
   READY_TO_CONNECT: 'purple',
   PENDING: 'warning',
-  FAILED: 'error',
+  FAILED: 'neutral',
   admin: 'purple',
   manager: 'purple',
   operator: 'neutral',

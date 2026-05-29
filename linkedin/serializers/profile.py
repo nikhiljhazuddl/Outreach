@@ -17,4 +17,4 @@ class LinkedInProfileSerializer(serializers.ModelSerializer):
             "connect_daily_limit", "connect_weekly_limit", "follow_up_daily_limit",
             "daemon_status", "last_heartbeat",
         )
-        read_only_fields = ("id", "daemon_status", "last_heartbeat", "user_username")
+        read_only_fields = ("id", "user", "daemon_status", "last_heartbeat", "user_username")

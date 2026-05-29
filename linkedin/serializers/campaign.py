@@ -11,6 +11,6 @@ class CampaignSerializer(serializers.ModelSerializer):
         fields = (
             "id", "name", "organization", "owner", "owner_username", "users",
             "product_docs", "campaign_objective", "booking_link",
-            "is_freemium", "action_fraction", "seed_public_ids",
+            "is_freemium", "is_paused", "action_fraction", "seed_public_ids",
         )
         read_only_fields = ("id", "owner_username")

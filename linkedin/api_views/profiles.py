@@ -32,9 +32,11 @@ class LinkedInProfileViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         if LinkedInProfile.objects.filter(user=self.request.user).exists():
             raise PermissionDenied("You already have a LinkedIn account connected.")
-        # The LinkedInProfile is 1:1 with the requesting user — we always own
-        # ours, regardless of what payload says.
-        serializer.save(user=self.request.user)
+        # Auto-resolve organization from the user's first membership so the
+        # frontend doesn't need to send it (and can't spoof another org).
+        membership = Membership.objects.filter(user=self.request.user).select_related("organization").first()
+        org = membership.organization if membership else None
+        serializer.save(user=self.request.user, organization=org)
 
     def perform_update(self, serializer):
         if serializer.instance.user_id != self.request.user.id:
@@ -62,6 +64,17 @@ class LinkedInProfileViewSet(viewsets.ModelViewSet):
         profile.daemon_status = LinkedInProfile.DaemonStatus.PAUSED
         profile.save(update_fields=["is_active", "daemon_status"])
         return Response(LinkedInProfileSerializer(profile).data)
+
+    @action(detail=True, methods=["post"], url_path="submit_otp")
+    def submit_otp(self, request, pk=None):
+        profile = self._owned_profile_or_403(pk)
+        otp = request.data.get("otp", "").strip()
+        if not otp:
+            from rest_framework.exceptions import ValidationError
+            raise ValidationError({"otp": ["OTP is required."]})
+        profile.pending_otp = otp
+        profile.save(update_fields=["pending_otp"])
+        return Response({"detail": "OTP submitted. Automation will resume shortly."})
 
     def _owned_profile_or_403(self, pk):
         profile = self.get_queryset().filter(pk=pk).first()

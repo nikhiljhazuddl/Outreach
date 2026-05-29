@@ -159,13 +159,22 @@ function InviteResult({ invited, onDismiss }) {
         <div className="space-y-2 text-sm">
           <h3 className="font-heading font-semibold text-zuddl-primary">User created</h3>
           <div className="text-zuddl-gray">
-            Send the password to <span className="text-zuddl-primary font-medium">{invited.email}</span> out-of-band.
+            Share these credentials with <span className="text-zuddl-primary font-medium">{invited.email}</span> out-of-band.
           </div>
-          <div className="flex items-center gap-2 font-mono bg-zuddl-light p-2 rounded text-zuddl-primary">
-            {invited.temporary_password}
-            <button onClick={copy} className="text-zuddl-accent1">
-              {copied ? <Check size={14} /> : <Copy size={14} />}
-            </button>
+          <div className="space-y-1">
+            <div className="text-zuddl-gray text-xs uppercase tracking-wide">Username (to log in)</div>
+            <div className="font-mono bg-zuddl-light px-2 py-1.5 rounded text-zuddl-primary">
+              {invited.username}
+            </div>
+          </div>
+          <div className="space-y-1">
+            <div className="text-zuddl-gray text-xs uppercase tracking-wide">Temporary password</div>
+            <div className="flex items-center gap-2 font-mono bg-zuddl-light p-2 rounded text-zuddl-primary">
+              {invited.temporary_password}
+              <button onClick={copy} className="text-zuddl-accent1">
+                {copied ? <Check size={14} /> : <Copy size={14} />}
+              </button>
+            </div>
           </div>
         </div>
         <button className="text-zuddl-gray text-sm" onClick={onDismiss}>Dismiss</button>

@@ -137,6 +137,7 @@ class Campaign(models.Model):
         default=OutreachType.COLD,
     )
     is_freemium = models.BooleanField(default=False)
+    is_paused = models.BooleanField(default=False)
     action_fraction = models.FloatField(default=0.2)
     seed_public_ids = models.JSONField(default=list, blank=True)
     model_blob = models.BinaryField(null=True, blank=True)
@@ -183,11 +184,13 @@ class LinkedInProfile(models.Model):
         RUNNING = "running", "Running"
         PAUSED = "paused", "Paused"
         ERROR = "error", "Error"
+        OTP_REQUIRED = "otp_required", "OTP Required"
 
     daemon_status = models.CharField(
         max_length=20, choices=DaemonStatus.choices, default=DaemonStatus.IDLE,
     )
     last_heartbeat = models.DateTimeField(null=True, blank=True)
+    pending_otp = models.CharField(max_length=20, blank=True, default="")
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

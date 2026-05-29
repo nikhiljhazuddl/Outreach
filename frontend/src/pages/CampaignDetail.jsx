@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import clsx from 'clsx'
 import Topbar from '../components/Topbar.jsx'
 import LoadingSpinner from '../components/LoadingSpinner.jsx'
@@ -10,9 +10,15 @@ import { api } from '../api/client.js'
 
 const TABS = ['Pipeline', 'Leads', 'Settings']
 
+const STATE_LABEL = {
+  Failed: 'Not fit',
+  FAILED: 'Not fit',
+}
+
 export default function CampaignDetail() {
   const { id } = useParams()
   const [tab, setTab] = useState('Pipeline')
+  const qc = useQueryClient()
 
   const { data: campaign, isLoading } = useQuery({
     queryKey: ['campaign', id],
@@ -21,11 +27,22 @@ export default function CampaignDetail() {
 
   const { data: dealsData } = useQuery({
     queryKey: ['deals', id],
-    queryFn: () => api.get(`/deals/?campaign=${id}`).then((r) => r.data),
+    queryFn: () => api.get(`/deals/?campaign=${id}&page_size=500`).then((r) => r.data),
     enabled: !!id,
   })
 
+  const pause = useMutation({
+    mutationFn: () => api.patch(`/campaigns/${id}/`, { is_paused: true }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['campaign', id] }),
+  })
+  const resume = useMutation({
+    mutationFn: () => api.patch(`/campaigns/${id}/`, { is_paused: false }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['campaign', id] }),
+  })
+
   if (isLoading) return <LoadingSpinner fullscreen />
+
+  const isPaused = campaign?.is_paused === true
 
   return (
     <>
@@ -35,6 +52,25 @@ export default function CampaignDetail() {
           <Link to="/campaigns" className="text-zuddl-accent1 hover:underline">
             ← All campaigns
           </Link>
+        }
+        right={
+          isPaused ? (
+            <button
+              className="btn-primary text-sm"
+              onClick={() => resume.mutate()}
+              disabled={resume.isPending}
+            >
+              {resume.isPending ? 'Resuming…' : '▶ Resume campaign'}
+            </button>
+          ) : (
+            <button
+              className="btn-secondary text-sm"
+              onClick={() => pause.mutate()}
+              disabled={pause.isPending}
+            >
+              {pause.isPending ? 'Pausing…' : '⏸ Pause campaign'}
+            </button>
+          )
         }
       />
       <div className="px-8 pt-4">
@@ -57,6 +93,11 @@ export default function CampaignDetail() {
       </div>
 
       <div className="p-8">
+        {isPaused && (
+          <div className="mb-4 text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-4 py-2">
+            ⏸ This campaign is paused — no new connection requests will be sent.
+          </div>
+        )}
         {tab === 'Pipeline' && <PipelineTab deals={dealsData?.results || []} />}
         {tab === 'Leads' && <LeadsTab deals={dealsData?.results || []} />}
         {tab === 'Settings' && <SettingsTab campaign={campaign} />}
@@ -71,7 +112,7 @@ function PipelineTab({ deals }) {
     <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
       {Object.entries(counts).map(([state, c]) => (
         <div key={state} className="card">
-          <div className="text-xs text-zuddl-gray">{state}</div>
+          <div className="text-xs text-zuddl-gray">{STATE_LABEL[state] || state}</div>
           <div className="text-2xl font-heading font-bold text-zuddl-primary mt-1">{c}</div>
         </div>
       ))}
@@ -91,7 +132,11 @@ function LeadsTab({ deals }) {
             {d.lead_public_identifier}
           </Link>
         )},
-        { key: 'state', label: 'State', render: (d) => <StatusBadge status={d.state} /> },
+        { key: 'state', label: 'Status', render: (d) => (
+          <StatusBadge status={d.state}>
+            {STATE_LABEL[d.state] || d.state}
+          </StatusBadge>
+        )},
         { key: 'outcome', label: 'Outcome', render: (d) => d.outcome || '—' },
         { key: 'update_date', label: 'Updated', render: (d) => new Date(d.update_date).toLocaleDateString() },
       ]}

@@ -142,7 +142,12 @@ def run_user_task_cycle(self, linkedin_profile_id: int) -> str | None:
 
     finally:
         profile.refresh_from_db(fields=["daemon_status"])
-        if profile.daemon_status == LinkedInProfile.DaemonStatus.RUNNING:
+        # Reset any transient status back to idle so the next cycle is dispatched.
+        # RUNNING and OTP_REQUIRED are both "in-progress" states that must clear.
+        if profile.daemon_status in (
+            LinkedInProfile.DaemonStatus.RUNNING,
+            LinkedInProfile.DaemonStatus.OTP_REQUIRED,
+        ):
             profile.daemon_status = LinkedInProfile.DaemonStatus.IDLE
         profile.last_heartbeat = timezone.now()
         profile.save(update_fields=["daemon_status", "last_heartbeat"])
@@ -156,6 +161,18 @@ def schedule_all_active_profiles() -> int:
 
     Returns the number of cycles dispatched (for tests / metrics).
     """
+    # Also recover profiles stuck in RUNNING/OTP_REQUIRED with a stale
+    # heartbeat (> 5 min) — they crashed mid-cycle and need a new dispatch.
+    stale_cutoff = timezone.now() - timedelta(minutes=3)
+    LinkedInProfile.objects.filter(
+        is_active=True,
+        daemon_status__in=[
+            LinkedInProfile.DaemonStatus.RUNNING,
+            LinkedInProfile.DaemonStatus.OTP_REQUIRED,
+        ],
+        last_heartbeat__lt=stale_cutoff,
+    ).update(daemon_status=LinkedInProfile.DaemonStatus.IDLE)
+
     active = LinkedInProfile.objects.filter(
         is_active=True,
         legal_accepted=True,

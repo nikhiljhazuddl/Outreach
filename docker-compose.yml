@@ -72,9 +72,11 @@ services:
       args:
         - BUILD_ENV=production
     command: ["/start-celery-worker"]
+    ports:
+      - "5900:6080"
     environment:
       <<: *app-env
-      ENABLE_VNC: "false"
+      ENABLE_VNC: "true"
     depends_on:
       db:
         condition: service_healthy

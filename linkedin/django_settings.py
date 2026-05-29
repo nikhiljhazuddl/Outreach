@@ -128,8 +128,9 @@ REST_FRAMEWORK = {
         "rest_framework.filters.OrderingFilter",
         "rest_framework.filters.SearchFilter",
     ),
-    "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
+    "DEFAULT_PAGINATION_CLASS": "linkedin.pagination.StandardPagination",
     "PAGE_SIZE": 50,
+    "MAX_PAGE_SIZE": 10000,
 }
 
 SIMPLE_JWT = {

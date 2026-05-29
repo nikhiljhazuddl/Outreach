@@ -4,7 +4,9 @@ Mounted at /api/ from linkedin/urls.py.
 """
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
-from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from rest_framework_simplejwt.views import TokenRefreshView
+
+from linkedin.auth import EmailOrUsernameTokenView
 
 from linkedin.api_views import (
     CampaignViewSet,
@@ -40,7 +42,7 @@ router.register("tasks", TaskViewSet, basename="task")
 router.register("salesforce/mappings", OwnershipMappingViewSet, basename="sf-mapping")
 
 urlpatterns = [
-    path("auth/token/", TokenObtainPairView.as_view(), name="token_obtain_pair"),
+    path("auth/token/", EmailOrUsernameTokenView.as_view(), name="token_obtain_pair"),
     path("auth/token/refresh/", TokenRefreshView.as_view(), name="token_refresh"),
     path("dashboard/", DashboardView.as_view(), name="dashboard"),
     path("dashboard/org/<int:org_id>/", OrgDashboardView.as_view(), name="dashboard-org"),

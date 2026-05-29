@@ -34,11 +34,19 @@ class AccountSession:
         self.browser = None
         self.playwright = None
 
-    @cached_property
-    def campaigns(self):
-        """All campaigns this user belongs to (cached)."""
+    def _fetch_campaigns(self):
+        from django.db.models import Q
         from linkedin.models import Campaign
-        return list(Campaign.objects.filter(users=self.django_user))
+        return list(
+            Campaign.objects.filter(
+                Q(owner=self.django_user) | Q(users=self.django_user)
+            ).distinct()
+        )
+
+    @property
+    def campaigns(self):
+        """All campaigns this user owns or is a member of (live query)."""
+        return self._fetch_campaigns()
 
     def ensure_browser(self):
         """Launch or recover browser + login if needed. Call before using .page"""
